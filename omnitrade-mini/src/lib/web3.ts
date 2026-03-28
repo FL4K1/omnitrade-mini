@@ -21,7 +21,7 @@ export async function getLiveContext(address?: string, getBlockUrl?: string) {
       const bal = await client.getBalance({ address: address as any });
       balance = (Number(bal) / 1e18).toFixed(4);
     }
-    
+
     // Fetch live proxy oracle price (Solana as stand-in)
     let monPriceStr = "API Offline";
     try {
@@ -45,12 +45,12 @@ export async function connectWallet() {
   if (typeof window === 'undefined' || !window.ethereum) {
     throw new Error("No Web3 wallet installed! Please install MetaMask or similar.");
   }
-  
+
   const walletClient = createWalletClient({
     chain: monadTestnet,
     transport: custom(window.ethereum)
   });
-  
+
   // Request account access
   const [address] = await walletClient.requestAddresses();
   return { walletClient, address };
@@ -58,13 +58,13 @@ export async function connectWallet() {
 
 // Actually execute the parsed AI Intent
 export async function executeIntentOnChain(
-  intentJson: string, 
+  intentJson: string,
   onLog: (msg: string) => void,
   walletClient?: any,
   address?: string
 ): Promise<string> {
   onLog("🔧 [Web3] Parsing intent for on-chain execution...");
-  
+
   if (!walletClient || !address) {
     onLog("❌ [Web3 Error] Wallet not connected! Please connect your wallet first.");
     throw new Error("Wallet not connected");
@@ -73,9 +73,9 @@ export async function executeIntentOnChain(
   try {
     const intent = JSON.parse(intentJson);
     onLog(`🔧 [Web3] Action: ${intent.action || 'SWAP'} | Amount: ${intent.amount || '0'} ${intent.asset_in || 'Token'}`);
-    
+
     onLog("⚡ [Wallet] Verifying correct network layer...");
-    
+
     // Automatically switch chains if not on Monad Testnet
     const currentChainId = await walletClient.getChainId();
     if (currentChainId !== monadTestnet.id) {
@@ -116,7 +116,7 @@ export async function executeIntentOnChain(
       value: parseEther('0'),
       chain: monadTestnet
     });
-    
+
     onLog(`✅ [Monad] Transaction Submitted! Hash: ${txHash.slice(0, 10)}...${txHash.slice(-8)}`);
     return txHash;
 
