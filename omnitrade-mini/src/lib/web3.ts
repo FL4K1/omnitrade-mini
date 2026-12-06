@@ -1,91 +1,100 @@
-import { createPublicClient, createWalletClient, custom, http, parseEther } from 'viem';
+import { createPublicClient, createWalletClient, custom, formatEther, http, parseEther } from 'viem';
 import { monadTestnet } from 'viem/chains';
 
-// Hardcoded default fallback (can be overridden by GetBlock URL)
-const DEFAULT_RPC = 'https://rpc-devnet.monad.xyz';
+// Official Monad Testnet RPC fallback (can be overridden by GetBlock URL)
+export const DEFAULT_RPC = monadTestnet.rpcUrls.default.http[0];
 
 export function getPublicClient(getBlockUrl?: string) {
+  const endpoint = getBlockUrl?.trim() || DEFAULT_RPC;
   return createPublicClient({
     chain: monadTestnet,
-    transport: http(getBlockUrl || DEFAULT_RPC),
+    transport: http(endpoint),
   });
 }
 
-// Fetch live blockchain data to inject into AI strategies
-export async function getLiveContext(address?: string, getBlockUrl?: string) {
+/**
+ * Fetch live blockchain telemetry and proxy market price to inject into AI strategies.
+ */
+export async function getLiveContext(address?: string, getBlockUrl?: string): Promise<string> {
   const client = getPublicClient(getBlockUrl);
-  let balance = "0";
+  let blockLabel = 'Unavailable';
+  let balance = '0.0000';
+
   try {
     const blockNumber = await client.getBlockNumber();
+    blockLabel = blockNumber.toString();
     if (address) {
-      const bal = await client.getBalance({ address: address as any });
-      balance = (Number(bal) / 1e18).toFixed(4);
+      const bal = await client.getBalance({ address: address as `0x${string}` });
+      balance = Number(formatEther(bal)).toFixed(4);
     }
+  } catch {
+    blockLabel = 'RPC Offline (Fallback)';
+  }
 
-    // Fetch live proxy oracle price (Solana as stand-in)
-    let monPriceStr = "API Offline";
-    try {
-      const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd");
+  // Fetch live CoinGecko proxy price (SOL ticker used as testnet market oracle stand-in)
+  let monPriceStr = 'Unavailable';
+  try {
+    const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd');
+    if (res.ok) {
       const data = await res.json();
-      if (data.solana && data.solana.usd) {
+      if (data.solana && typeof data.solana.usd === 'number') {
         monPriceStr = `$${data.solana.usd}`;
       }
-    } catch (e) {
-      monPriceStr = "Unavailable";
     }
-
-    return `Live Context -> Block: ${blockNumber} | User Balance: ${balance} MON | Market Ticker ($MON): ${monPriceStr}`;
-  } catch (e) {
-    return 'Live Context -> Unable to fetch. Assume testnet fallback values.';
+  } catch {
+    monPriceStr = 'Unavailable';
   }
+
+  return `Live Context -> Block: ${blockLabel} | User Balance: ${balance} MON | Market Ticker ($MON): ${monPriceStr}`;
 }
 
-// Connect the browser wallet helper
+/**
+ * Connect the browser EIP-1193 wallet provider (MetaMask / Coinbase Wallet).
+ */
 export async function connectWallet() {
   if (typeof window === 'undefined' || !window.ethereum) {
-    throw new Error("No Web3 wallet installed! Please install MetaMask or similar.");
+    throw new Error('No Web3 wallet installed! Please install MetaMask or launch Sandbox Demo mode.');
   }
 
   const walletClient = createWalletClient({
     chain: monadTestnet,
-    transport: custom(window.ethereum)
+    transport: custom(window.ethereum),
   });
 
-  // Request account access
   const [address] = await walletClient.requestAddresses();
   return { walletClient, address };
 }
 
-// Actually execute the parsed AI Intent
+/**
+ * Switch to Monad Testnet if needed, simulate gas via eth_estimateGas, and submit 0-value test tx.
+ */
 export async function executeIntentOnChain(
   intentJson: string,
   onLog: (msg: string) => void,
   walletClient?: any,
-  address?: string
+  address?: string,
+  rpcUrl?: string
 ): Promise<string> {
-  onLog("🔧 [Web3] Parsing intent for on-chain execution...");
+  onLog('🔧 [Web3] Parsing intent for on-chain execution...');
 
   if (!walletClient || !address) {
-    onLog("❌ [Web3 Error] Wallet not connected! Please connect your wallet first.");
-    throw new Error("Wallet not connected");
+    onLog('❌ [Web3 Error] Wallet not connected! Please connect your wallet first.');
+    throw new Error('Wallet not connected');
   }
 
   try {
     const intent = JSON.parse(intentJson);
     onLog(`🔧 [Web3] Action: ${intent.action || 'SWAP'} | Amount: ${intent.amount || '0'} ${intent.asset_in || 'Token'}`);
+    onLog('⚡ [Wallet] Verifying correct network layer...');
 
-    onLog("⚡ [Wallet] Verifying correct network layer...");
-
-    // Automatically switch chains if not on Monad Testnet
     const currentChainId = await walletClient.getChainId();
     if (currentChainId !== monadTestnet.id) {
-      onLog(`🔄 [Wallet] Network mismatch detected. Prompting switch to Monad Testnet...`);
+      onLog('🔄 [Wallet] Network mismatch detected. Prompting switch to Monad Testnet...');
       try {
         await walletClient.switchChain({ id: monadTestnet.id });
       } catch (switchErr: any) {
-        // Error code 4902 indicates the chain isn't added yet
-        if (switchErr.code === 4902 || (switchErr.message && switchErr.message.includes('not been added'))) {
-          onLog(`🔄 [Wallet] Chain not found. Prompting to add Monad Testnet to wallet...`);
+        if (switchErr?.code === 4902 || switchErr?.message?.includes('not been added')) {
+          onLog('🔄 [Wallet] Chain not found. Prompting to add Monad Testnet to wallet...');
           await walletClient.addChain({ chain: monadTestnet });
           await walletClient.switchChain({ id: monadTestnet.id });
         } else {
@@ -94,32 +103,31 @@ export async function executeIntentOnChain(
       }
     }
 
-    onLog("⚡ [Wallet] Running Pre-Flight transaction simulation...");
-    const publicClient = getPublicClient();
+    onLog('⚡ [Wallet] Running Pre-Flight transaction simulation...');
+    const publicClient = getPublicClient(rpcUrl);
     try {
       const gasEstimate = await publicClient.estimateGas({
-        account: address as any,
-        to: address as any,
-        value: parseEther('0')
+        account: address as `0x${string}`,
+        to: address as `0x${string}`,
+        value: parseEther('0'),
       });
       onLog(`⛽ [Simulation] Estimated Gas: ${gasEstimate.toString()} units`);
     } catch (simErr: any) {
-      onLog(`⚠️ [Simulation Warning] Gas estimation failed: ${simErr.message.split('\n')[0]}`);
+      const reason = typeof simErr?.message === 'string' ? simErr.message.split('\n')[0] : 'Simulation unavailable';
+      onLog(`⚠️ [Simulation Warning] Gas estimation failed: ${reason}`);
     }
 
-    onLog("⚡ [Wallet] Requesting signature for 0-value test transaction...");
+    onLog('⚡ [Wallet] Requesting signature for 0-value test transaction...');
 
-    // Sending a 0-value transaction to the user's own address for safe testing without mock contracts
     const txHash = await walletClient.sendTransaction({
-      account: address,
-      to: address,
+      account: address as `0x${string}`,
+      to: address as `0x${string}`,
       value: parseEther('0'),
-      chain: monadTestnet
+      chain: monadTestnet,
     });
 
     onLog(`✅ [Monad] Transaction Submitted! Hash: ${txHash.slice(0, 10)}...${txHash.slice(-8)}`);
     return txHash;
-
   } catch (err: any) {
     onLog(`❌ [Web3 Error] ${err.message}`);
     throw err;
